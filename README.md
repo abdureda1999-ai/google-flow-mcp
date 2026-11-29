@@ -4,6 +4,8 @@ Use **Google Flow** (Google's AI video studio at [flow.google.com](https://flow.
 
 Plan a shot with your assistant, then ask it to generate the video. The server drives Flow with **your own Google account and Flow credits**, so you don't need an API key.
 
+⭐ **If it saved you time, star the repo.** It helps other people find it.
+
 > ⚠️ **Unofficial project.** This is not made by or affiliated with Google. Sign-in mode automates the Flow website in a Chrome window on your computer. Automating a website may go against Google's Terms of Service, and Google can change Flow's UI at any time, which can break this tool. Use it at your own risk with your own account.
 >
 > **What it does on your behalf, in plain terms:**
