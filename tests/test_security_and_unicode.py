@@ -6,6 +6,7 @@ import pytest
 
 from flow_mcp.browser_engine import (
     _clear_stale_singleton_lock,
+    _over_budget,
     _slugify,
     get_max_credits_per_call,
 )
@@ -93,3 +94,11 @@ def test_widget_csp_and_shared_browser_lock(monkeypatch: pytest.MonkeyPatch) -> 
     assert "https://*.ngrok-free.app" in domains
     assert "https://demo-studio.ngrok-free.app" in domains
     assert "https://flow-bridge.example.com" in domains
+
+
+def test_direct_mode_budget_check_happens_before_starting() -> None:
+    assert not _over_budget(24, None)  # no ceiling set
+    assert not _over_budget(0, 0)  # free images are fine in no-spend mode
+    assert not _over_budget(24, 24)
+    assert _over_budget(24, 10)
+    assert _over_budget(None, 10)  # unknown price: do not start

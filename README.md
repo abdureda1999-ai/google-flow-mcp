@@ -9,7 +9,7 @@ Plan a shot with your assistant, then ask it to generate the video. The server d
 > ⚠️ **Unofficial project.** This is not made by or affiliated with Google. Sign-in mode automates the Flow website in a Chrome window on your computer. Automating a website may go against Google's Terms of Service, and Google can change Flow's UI at any time, which can break this tool. Use it at your own risk with your own account.
 >
 > **What it does on your behalf, in plain terms:**
-> - **Spends your Flow credits.** Each video or image call clicks Flow's **Approve** for that one charge (never "Always approve"). Tools that spend credits say so in their title, and assistants are asked to confirm with you first. Results report `credits_cost`.
+> - **Spends your Flow credits.** Each video or image call starts one generation. Flow may charge for it straight away, or ask first; then the tool clicks **Approve** for that one charge (never "Always approve"). Set `FLOW_MAX_CREDITS_PER_CALL` (for example `15`) to refuse anything that costs more, before it starts. There is no limit by default. Tools that spend credits say so in their title, and assistants are asked to confirm with you first. Results report `credits_cost`.
 > - **Uses your signed-in Google account** in its own Chrome profile (`~/.google-flow-mcp/chrome-profile`). It doesn't hide that Chrome is automated, and it never sees or stores your password.
 > - **ChatGPT mode puts a link on the internet** that can spend your credits. Keep it private and stop the server when you don't need it.
 
@@ -24,7 +24,7 @@ Plan a shot with your assistant, then ask it to generate the video. The server d
 | `flow_check_video` | nothing | Gets a video started by any video tool (pass its `job_id`) and saves the MP4. Waits up to 45s per call; call again while it is still generating. Free, no credits. |
 | `flow_frames_to_video` | Flow sign-in *(experimental)* | Animates a starting image, or transitions from a first frame to a last frame. |
 | `flow_reference_to_video` | Flow sign-in *(experimental)* | Generates a video guided by reference images (product, character, style). |
-| `flow_generate_frame` | Flow sign-in | Generates an image (Nano Banana) with your Flow credits, saves it at full size, and returns the picture so Claude and ChatGPT can show it. Sets the aspect ratio (16:9, 4:3, 1:1, 3:4, 9:16) in Flow's settings and makes one image per request. Reference images are experimental. |
+| `flow_generate_frame` | Flow sign-in | Generates an image (Nano Banana) with your Flow credits, saves it at full size, and returns the picture so Claude and ChatGPT can show it. Sets the aspect ratio (16:9, 4:3, 1:1, 3:4, 9:16) in Flow's settings and makes one image per request. Reference images are attached to the prompt; if one can't be attached, nothing is generated. |
 | `flow_show_latest` | nothing | Shows the most recent saved image or video again. Free, no credits. |
 | `flow_extend_or_edit_video` | Gemini API key | Extends or edits an existing clip. |
 | `flow_storyboard_director` | Gemini API key | Turns a brief into a multi-shot storyboard with frame and motion prompts. |
@@ -34,7 +34,7 @@ The video and image tools use your Flow sign-in by default. If you set `GEMINI_A
 ### How sign-in mode works
 1. Opens Flow in Chrome with a saved profile, so you stay signed in.
 2. Creates a new project, types your prompt, and starts the generation.
-3. Flow asks before spending credits (for example *"costing 30 credits?"*). The tool clicks **Approve** for that one generation only, never "Always approve", and returns the cost as `credits_cost`. The tools also read your credit balance before and after, and report `credits_used`, `credits_before` and `credits_after`.
+3. The tool reads the price in Flow's settings menu before it starts (for example *"Generating will use 30 credits"*). With **Flow Agent** off, Flow charges as soon as the generation starts. With it on, Flow asks first and the tool clicks **Approve** for that one generation only, never "Always approve". The cost comes back as `credits_cost`. The tools also read your credit balance before and after, and report `credits_used`, `credits_before` and `credits_after`.
 4. Waits for the result (up to 10 minutes for video, 4 for images), then saves it to your media folder. Images are saved at full size, not Flow's small preview. If the page misses the finished image, the tool reloads the project to find it.
 
 **Runs in the background.** On a Mac the tool's Chrome is hidden (like Cmd+H) and minimized as soon as it starts, so it stays signed in without showing a window. Only its Dock icon appears while it works. Set `FLOW_SHOW_BROWSER=1` to watch it work. Only `flow_browser_login` shows a window, so you can sign in.

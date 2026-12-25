@@ -202,7 +202,7 @@ def flow_text_to_video(
     By default (`use_browser_credits=True` or when no API key is set), uses your logged-in Google Flow email and subscription credits at `labs.google/fx/tools/flow`.
 
     Cost: spends Google Flow credits on the user's own Google account (Gemini API usage in API mode).
-    Flow shows the price and this tool approves that one charge for this one generation only, so
+    Flow may charge as soon as the generation starts, without asking again, so always
     confirm with the user before calling it. The result reports `credits_cost`.
 
     Args:
@@ -251,7 +251,7 @@ def flow_frames_to_video(
     """Animate a starting image frame or interpolate smoothly between a starting frame and an ending frame in Google Flow.
 
     Cost: spends Google Flow credits on the user's own Google account (Gemini API usage in API mode).
-    Flow shows the price and this tool approves that one charge for this one generation only, so
+    Flow may charge as soon as the generation starts, without asking again, so always
     confirm with the user before calling it. The result reports `credits_cost`.
 
     Args:
@@ -306,7 +306,7 @@ def flow_reference_to_video(
     """Generate a new video guided by reference images (product, character, style) in Google Flow (Ingredients to Video).
 
     Cost: spends Google Flow credits on the user's own Google account (Gemini API usage in API mode).
-    Flow shows the price and this tool approves that one charge for this one generation only, so
+    Flow may charge as soon as the generation starts, without asking again, so always
     confirm with the user before calling it. The result reports `credits_cost`.
 
     Args:
@@ -521,7 +521,7 @@ def flow_generate_frame(
     `image_size`, `model` and `previous_interaction_id` are ignored.
 
     Cost: spends Google Flow credits on the user's own Google account (Gemini API usage in API mode).
-    Flow shows the price and this tool approves that one charge for this one generation only, so
+    Flow may charge as soon as the generation starts, without asking again, so always
     confirm with the user before calling it. The result reports `credits_cost`.
 
     Args:
@@ -570,7 +570,7 @@ def flow_extend_or_edit_video(
     """Extend a video scene (by 3s-10s, up to 30s cumulative) or edit an existing video's style, lighting, or objects.
 
     Cost: spends Google Flow credits on the user's own Google account (Gemini API usage in API mode).
-    Flow shows the price and this tool approves that one charge for this one generation only, so
+    Flow may charge as soon as the generation starts, without asking again, so always
     confirm with the user before calling it. The result reports `credits_cost`.
     """
     clean_mode = mode.strip().lower()

@@ -303,6 +303,147 @@ def _is_in_flow_workspace(page: Any) -> bool:
         return False
 
 
+def _open_new_project(page: Any, timeout_seconds: int = 30) -> bool:
+    """Open a new, empty Flow project from the home page. Returns True once a project is open.
+
+    Flow's home page now opens on "Quick Flows", with "New project" one click away in the
+    "Projects" tab. Older layouts show "New project" straight away.
+    """
+    if "/project/" in page.url:
+        return True
+    deadline = time.time() + timeout_seconds
+    while time.time() < deadline:
+        for new_project in (
+            page.get_by_role("button", name=re.compile(r"new project", re.I)),
+            page.get_by_text(re.compile(r"^\+?\s*new project$", re.I)),
+        ):
+            if new_project.count() > 0 and new_project.first.is_visible():
+                new_project.first.click()
+                try:
+                    page.wait_for_url(re.compile(r"/project/"), timeout=20000)
+                except Exception:
+                    return "/project/" in page.url
+                time.sleep(4)
+                return True
+        projects_tab = page.get_by_role("tab", name=re.compile(r"projects", re.I))
+        if projects_tab.count() > 0 and projects_tab.first.is_visible():
+            projects_tab.first.click()
+        time.sleep(1.5)
+    return False
+
+
+def _prompt_attachments(page: Any) -> int:
+    """How many pictures are attached to the prompt box."""
+    return page.evaluate(
+        """() => {
+            let box = [...document.querySelectorAll('[role=textbox]')].find(e => e.offsetParent);
+            while (box && !box.querySelector('button[aria-label="Start generation"]')) box = box.parentElement;
+            return box ? [...box.querySelectorAll('img')].filter(i => i.offsetParent).length : 0;
+        }"""
+    )
+
+
+def _attach_references(page: Any, files: List[str], slots: Optional[List[str]] = None) -> int:
+    """Upload local pictures and add them to the prompt. Returns how many were attached.
+    `slots` names the button that takes each picture (["Start", "End"] for video frames);
+    without it, pictures are added as references ("ingredients").
+
+    Raises instead of carrying on without them: a generation that ignores the reference photos
+    looks fine but is wrong, and can cost credits.
+    """
+    if not files:
+        return 0
+    if slots:
+        openers = [page.get_by_role("button", name=slot, exact=True) for slot in slots]
+    else:
+        openers = [page.get_by_role("button", name="Add ingredients to the prompt box")] * len(files)
+    if openers[0].count() == 0:
+        # Older layouts keep a file input on the page.
+        file_inputs = page.locator('input[type="file"]')
+        if file_inputs.count() == 0:
+            raise RuntimeError("Could not find where to add reference images. The Flow UI may have changed.")
+        file_inputs.first.set_input_files(files)
+        time.sleep(4)
+        return len(files)
+
+    for path, add in zip(files, openers):
+        name = os.path.basename(path)
+        before = _prompt_attachments(page)
+        try:
+            add.first.click()
+            dialog = page.locator(".cdk-overlay-container")
+            upload = dialog.get_by_role("button", name=re.compile(r"upload media", re.I))
+            upload.first.wait_for(state="visible", timeout=10000)
+            with page.expect_file_chooser(timeout=10000) as chooser:
+                upload.first.click()
+            chooser.value.set_files(path)
+            item = dialog.get_by_role("option", name=re.compile(re.escape(name)))
+            item.first.wait_for(state="visible", timeout=60000)
+            time.sleep(1)
+            if item.first.get_attribute("aria-selected") != "true":
+                item.first.click()
+            confirm = dialog.get_by_role("button", name=re.compile(r"add to prompt", re.I))
+            if confirm.count() > 0 and confirm.first.is_visible():
+                confirm.first.click()
+            deadline = time.time() + 15
+            while _prompt_attachments(page) <= before:
+                if time.time() > deadline:
+                    raise RuntimeError("the picture did not show up in the prompt box")
+                time.sleep(0.5)
+        except Exception as e:
+            raise RuntimeError(
+                f"Could not attach the reference image {name} in Flow, so nothing was generated: "
+                f"{str(e).splitlines()[0]}"
+            ) from e
+    # Uploads also show up in the project grid. Wait for them there, so they are not mistaken
+    # for the finished image later.
+    deadline = time.time() + 20
+    while len({i["src"] for i in _flow_images(page)}) < len(set(files)) and time.time() < deadline:
+        time.sleep(0.5)
+    return len(files)
+
+
+def _is_direct_mode(page: Any) -> bool:
+    """True when the "Flow Agent" switch is off: Flow then starts at once and charges the credits
+    shown in the settings menu, without asking for approval first."""
+    try:
+        agent = page.get_by_role("button", name="Flow Agent")
+        return agent.count() > 0 and agent.first.get_attribute("aria-pressed") == "false"
+    except Exception:
+        return False
+
+
+def _over_budget(cost: Optional[int], max_credits: Optional[int]) -> bool:
+    """True if a direct-mode generation must not start. An unknown cost counts as over the ceiling."""
+    if max_credits is None:
+        return False
+    return cost is None or cost > max_credits
+
+
+def _set_video_length(page: Any, seconds: int) -> Optional[int]:
+    """Move the "Length" slider in Flow's open settings menu. Returns the length it ended on."""
+
+    def current() -> Optional[int]:
+        m = re.search(r"(\d+)\s*Sec\b", page.locator(".cdk-overlay-container").inner_text(), re.I)
+        return int(m.group(1)) if m else None
+
+    slider = page.get_by_role("slider")
+    now = current()
+    if slider.count() == 0 or now is None:
+        return None
+    slider.first.focus()
+    for _ in range(20):
+        if now == seconds:
+            break
+        page.keyboard.press("ArrowRight" if now < seconds else "ArrowLeft")
+        time.sleep(0.15)
+        moved = current()
+        if moved is None or moved == now:
+            break  # end of the slider
+        now = moved
+    return now
+
+
 def _read_credit_balance(page: Any) -> Optional[int]:
     """Read "N Google Flow credits" from the Account details (PRO) menu. Returns None if not found."""
     try:
@@ -335,11 +476,12 @@ def _close_overlays(page: Any) -> None:
 
 
 def _credits_after(page: Any, before: Optional[int]) -> Dict[str, Any]:
-    """Go back to the Flow home page, read the balance again, and report what was used."""
+    """Reload the project, read the balance again, and report what was used.
+    (Flow's home page no longer has the "Account details" button; project pages do.)"""
     project_url = page.url
     after = None
     try:
-        _goto_flow(page)
+        _goto_flow(page, project_url if "/project/" in project_url else FLOW_URL)
         time.sleep(5)
         after = _read_credit_balance(page)
     except Exception:
@@ -487,20 +629,9 @@ def generate_video_via_flow_browser(
             _goto_flow(page)
             time.sleep(5)
 
-            # 1. If on the public landing page, click "Create with Google Flow" (button or link)
-            credits_before = _read_credit_balance(page) if "/about" not in page.url else None
-            if not _click_landing_cta(page):
-                credits_before = credits_before if credits_before is not None else _read_credit_balance(page)
-                btn = page.get_by_role("button", name=re.compile(r"new project", re.I))
-                if btn.count() > 0 and btn.first.is_visible():
-                    btn.first.click()
-                    time.sleep(4)
-
-            # Also check links/divs with "New project"
-            new_proj_text = page.get_by_text(re.compile(r"^\+?\s*New project$", re.I))
-            if new_proj_text.count() > 0 and new_proj_text.first.is_visible():
-                new_proj_text.first.click()
-                time.sleep(4)
+            # 1. Pass the public landing page if it shows, then open a new project
+            _click_landing_cta(page)
+            _open_new_project(page)
             _ensure_english(page)
 
             # Verify not stuck on Google login
@@ -513,6 +644,8 @@ def generate_video_via_flow_browser(
                     f"Still on the Google Flow landing page ({page.url}); could not open the Flow app. "
                     "Call `flow_browser_login` and finish signing in."
                 )
+
+            credits_before = _read_credit_balance(page)
 
             # 2. Select generation mode if mode dropdown exists (Text to Video / Frames to Video / Ingredients to Video)
             target_mode_label = {
@@ -533,15 +666,6 @@ def generate_video_via_flow_browser(
                     if option.count() > 0:
                         option.last.click()
                         time.sleep(1.5)
-
-            # 3. Upload frames or reference images if provided
-            files_to_upload: List[str] = [p for p in validated_uploads if os.path.exists(p)]
-
-            if files_to_upload:
-                file_inputs = page.locator('input[type="file"]')
-                if file_inputs.count() > 0:
-                    file_inputs.first.set_input_files(files_to_upload)
-                    time.sleep(4)
 
             # 4. Fill the prompt box. Flow's current editor uses a contenteditable
             # div (role=textbox, "What do you want to create?"); older UIs used a <textarea>.
@@ -566,7 +690,18 @@ def generate_video_via_flow_browser(
             # Flow ignores length unless the prompt states it, so say it explicitly.
             length = f"{duration}-second " if duration else ""
             full_prompt = f"Create a {length}video ({aspect_ratio}): {prompt}"
-            flow_settings = _apply_flow_settings(page, aspect_ratio, count=1, kind="video")
+            flow_settings = _apply_flow_settings(page, aspect_ratio, count=1, kind="video", duration=duration,
+                                                 video_input="Frames" if mode == "frames_to_video" else "Ingredients")
+            # 3. Add the frames or reference images, after the settings (they can clear the prompt box)
+            flow_settings["references_attached"] = _attach_references(
+                page,
+                validated_uploads,
+                slots=["Start", "End"] if flow_settings.get("video_input") == "Frames" else None,
+            )
+            direct = _is_direct_mode(page)
+            max_credits = get_max_credits_per_call()
+            credits_cost: Optional[int] = flow_settings.get("quoted_credits") if direct else None
+            rejected_over_budget = direct and _over_budget(credits_cost, max_credits)
 
             prompt_box.click()
             prompt_box.fill(full_prompt)
@@ -574,8 +709,10 @@ def generate_video_via_flow_browser(
 
             # 5. Click "Start generation". Avoid loose patterns like "generate"/"create":
             # they match suggestion chips ("Generate concept art") and "Create collection".
-            submitted = False
+            submitted = rejected_over_budget  # over the ceiling: never press start
             for submit_pattern in [r"^start generation$", r"^generate$", r"^submit$", r"^send$"]:
+                if submitted:
+                    break
                 gen_btn = page.get_by_role("button", name=re.compile(submit_pattern, re.I))
                 if gen_btn.count() > 0 and gen_btn.last.is_visible() and gen_btn.last.is_enabled():
                     gen_btn.last.click()
@@ -592,13 +729,10 @@ def generate_video_via_flow_browser(
             start_wait = time.time()
             downloaded_file: Optional[str] = None
             final_video_src: Optional[str] = None
-            approved = False
-            rejected_over_budget = False
-            max_credits = get_max_credits_per_call()
-            credits_cost: Optional[int] = None
+            approved = direct and not rejected_over_budget  # direct mode has no approval step
 
             try:
-                while time.time() - start_wait < timeout_seconds:
+                while not rejected_over_budget and time.time() - start_wait < timeout_seconds:
                     if not approved:
                         # Click "Approve" for this one generation only, never "Always approve in project".
                         # Flow renders the choices as role="radio" with aria-label "Approve"; exact match
@@ -643,7 +777,7 @@ def generate_video_via_flow_browser(
 
                     time.sleep(3)
 
-                if approved and credits_cost is None:
+                if approved and not direct and credits_cost is None:
                     costs = re.findall(r"costing\s+(\d+)\s+credits", page.inner_text("body"), re.I)
                     credits_cost = int(costs[-1]) if costs else None
 
@@ -773,7 +907,7 @@ def _flow_images(page: Any) -> List[Dict[str, Any]]:
     """Generated images in the project grid. Flow serves them from /asb/ URLs; video thumbnails are excluded."""
     return page.evaluate(
         """() => [...document.querySelectorAll('img')]
-              .filter(i => /flow\\.google\\.com\\/asb\\//.test(i.src) && !/video/i.test(i.alt || ''))
+              .filter(i => /flow\\.google\\.com\\/asb\\//.test(i.src) && !/video|ingredient/i.test(i.alt || ''))
               .map(i => ({src: i.src, alt: i.alt || ''}))"""
     )
 
@@ -783,12 +917,19 @@ _NEAREST_RATIO = {"21:9": "16:9", "3:2": "4:3", "5:4": "4:3", "2:3": "3:4", "4:5
 
 
 def _apply_flow_settings(
-    page: Any, aspect_ratio: Optional[str], count: int = 1, kind: Optional[str] = None
+    page: Any,
+    aspect_ratio: Optional[str],
+    count: int = 1,
+    kind: Optional[str] = None,
+    duration: Optional[int] = None,
+    video_input: Optional[str] = None,
 ) -> Dict[str, Any]:
-    """Set aspect ratio and number of results in Flow's settings menu (the model button next to the
-    prompt). Returns what was applied. Best effort: older Flow layouts without this menu are skipped."""
+    """Set aspect ratio, length and number of results in Flow's settings menu (the model button next
+    to the prompt). Returns what was applied, plus `quoted_credits` when the menu shows the price.
+    Best effort: older Flow layouts without this menu are skipped."""
     applied: Dict[str, Any] = {}
-    ratio = (aspect_ratio or "").strip()
+    wanted = (aspect_ratio or "").strip()
+    ratio = wanted
     ratio = ratio if ratio in _FLOW_RATIOS else _NEAREST_RATIO.get(ratio, "")
     try:
         trigger = page.get_by_role("button", name="Settings trigger")
@@ -803,18 +944,49 @@ def _apply_flow_settings(
                 opt.first.click()
                 applied["kind"] = kind
                 time.sleep(1)
+        if video_input and kind == "video":
+            # "Frames" (first/last frame) or "Ingredients" (references). Flow remembers the last choice.
+            opt = page.get_by_role("radio", name=re.compile(rf"{video_input}$"))
+            if opt.count() > 0:
+                opt.first.click()
+                applied["video_input"] = video_input
+                time.sleep(0.7)
         if ratio:
             opt = page.get_by_role("radio", name=re.compile(rf"(^|\s){re.escape(ratio)}$"))
             if opt.count() > 0:
                 opt.first.click()
                 applied["aspect_ratio"] = ratio
                 time.sleep(0.5)
+            else:
+                # Images list their ratios in a dropdown ("16:9 Widescreen") instead of buttons.
+                menu = page.get_by_role("button", name=re.compile(r"^aspect ratio", re.I))
+                if menu.count() > 0:
+                    menu.first.click()
+                    time.sleep(0.7)
+                    for r in dict.fromkeys((wanted, ratio)):
+                        item = page.get_by_role("menuitemradio", name=re.compile(rf"(^|\s){re.escape(r)}(\s|$)"))
+                        if r and item.count() > 0:
+                            item.first.click()
+                            applied["aspect_ratio"] = r
+                            time.sleep(0.7)
+                            break
+                    else:
+                        page.keyboard.press("Escape")
+        if duration and kind == "video":
+            length = _set_video_length(page, int(duration))
+            if length:
+                applied["duration"] = length
         if count:
             opt = page.get_by_role("radio", name=re.compile(rf"^x{int(count)}$"))
             if opt.count() > 0:
                 opt.first.click()
                 applied["count"] = int(count)
                 time.sleep(0.5)
+        quote = re.search(
+            r"will use\s+([\d,]+)\s+credits?", page.locator(".cdk-overlay-container").inner_text(), re.I
+        )
+        if quote:
+            applied["quoted_credits"] = int(quote.group(1).replace(",", ""))
     except Exception:
         pass
     finally:
@@ -921,20 +1093,9 @@ def generate_image_via_flow_browser(
             _click_landing_cta(page)
             if "accounts.google.com" in page.url or "/about" in page.url:
                 raise RuntimeError("Not signed in to Google Flow. Call `flow_browser_login` first.")
-            credits_before = _read_credit_balance(page)
-
-            new_project = page.get_by_text(re.compile(r"new project", re.I))
-            if new_project.count() > 0 and new_project.first.is_visible():
-                new_project.first.click()
-                time.sleep(5)
+            _open_new_project(page)
             _ensure_english(page)
-
-            if validated_refs:
-                files = [f for f in validated_refs if os.path.exists(f)]
-                file_inputs = page.locator('input[type="file"]')
-                if files and file_inputs.count() > 0:
-                    file_inputs.first.set_input_files(files)
-                    time.sleep(4)
+            credits_before = _read_credit_balance(page)
 
             prompt_box = page.get_by_role("textbox", name=re.compile(r"what do you want to create|describe your goal", re.I)).first
             try:
@@ -943,28 +1104,33 @@ def generate_image_via_flow_browser(
                 raise RuntimeError(f"Could not find the Flow prompt box on {page.url}. The Flow UI may have changed.")
 
             flow_settings = _apply_flow_settings(page, aspect_ratio, count=1, kind="image")
+            # After the settings: switching between video and image can clear the prompt box.
+            flow_settings["references_attached"] = _attach_references(page, validated_refs)
+            direct = _is_direct_mode(page)
+            max_credits = get_max_credits_per_call()
+            credits_cost: Optional[int] = flow_settings.get("quoted_credits") if direct else None
+            rejected_over_budget = direct and _over_budget(credits_cost, max_credits)
             before = {i["src"] for i in _flow_images(page)}
             full_prompt = f"Create an image ({aspect_ratio}): {prompt}"
             prompt_box.click()
             prompt_box.fill(full_prompt)
             time.sleep(1)
             start_btn = page.get_by_role("button", name=re.compile(r"^start generation$", re.I))
-            if start_btn.count() > 0 and start_btn.last.is_enabled():
+            if rejected_over_budget:
+                pass  # never press start: direct mode charges without asking
+            elif start_btn.count() > 0 and start_btn.last.is_enabled():
                 start_btn.last.click()
             else:
                 prompt_box.press("Enter")
 
-            approved = False
-            rejected_over_budget = False
-            max_credits = get_max_credits_per_call()
-            credits_cost: Optional[int] = None
+            approved = direct and not rejected_over_budget  # direct mode has no approval step
             found: Optional[str] = None
             project_url: Optional[str] = page.url if "/project/" in page.url else None
             saved: Optional[str] = None
             ui_screenshot = os.path.splitext(output_path)[0] + "_flow_ui.png"
             start = time.time()
             last_fresh_check = start
-            while time.time() - start < timeout_seconds:
+            while not rejected_over_budget and time.time() - start < timeout_seconds:
                 try:
                     page = _live_page(context, page, project_url)
                     if not project_url and "/project/" in page.url:
